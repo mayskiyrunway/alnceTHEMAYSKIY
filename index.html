@@ -170,7 +170,7 @@ body[data-theme="light"] .rank-badge{background:#1d1d1f;color:#fff}
 #docModal,#themeModal,#resetModal,#buyAircraftModal,#memberProfileModal,#resetPasswordModal,#exitModal{position:fixed;inset:0;width:100%;height:100%;background:rgba(0,0,0,.85);display:flex;justify-content:center;align-items:center;z-index:1000;padding:20px;opacity:0;pointer-events:none;transition:opacity .4s var(--ios-smooth);overflow-y:auto}
 #docModal.show,#themeModal.show,#resetModal.show,#buyAircraftModal.show,#memberProfileModal.show,#resetPasswordModal.show,#exitModal.show{opacity:1;pointer-events:auto}
 .modal-content,.doc-paper,.assistant-chat{transform:scale(.94);transition:transform .5s var(--ios-spring),opacity .4s var(--ios-smooth);opacity:0}
-#docModal.show .doc-paper,#themeModal.show .modal-content,#resetModal.show .modal-content,#buyAircraftModal.show .modal-content,#memberProfileModal.show .modal-content,#resetPasswordModal.show .modal-content,#exitModal.show .modal-content,.assistant-modal.show .assistant-chat{transform:scale(1);opacity:1}
+#docModal.show .doc-paper,#themeModal.show .modal-content,#resetModal.show .modal-content,#buyAircraftModal.show .modal-content,#memberProfileModal.show .modal-content,#resetPasswordModal.show .modal-content,#exitModal.show .modal-content,#fleetSaleModal.show .modal-content,#resaleBuyModal.show .modal-content,#adminNotifModal.show .modal-content,.assistant-modal.show .assistant-chat{transform:scale(1);opacity:1}
 .doc-paper{background:#fff;width:100%;max-width:794px;min-height:1100px;padding:60px 90px 80px;box-shadow:0 10px 40px rgba(0,0,0,.5);position:relative;color:#000;font-family:'Times New Roman',Times,serif;text-align:justify;border-radius:20px}
 .doc-paper h2{text-align:center;text-transform:uppercase;letter-spacing:3px;margin-bottom:40px;border-bottom:2px solid #000;padding-bottom:15px;font-size:24px;color:#000}
 .doc-paper p{font-size:16px;line-height:1.8;margin-bottom:20px;text-indent:40px;position:relative;color:#000}
@@ -619,7 +619,7 @@ body.mobile-mode .transaction-item button{padding:4px 10px!important;font-size:1
           <details class="section" id="membersSection">
             <summary>👥 Участники альянса</summary>
             <div class="section-content">
-              <input type="text" id="membersSearch" placeholder="🔍 Поиск по названию или коду..." style="width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);font-size:14px;margin-bottom:12px" oninput="filterMembers()">
+              <input type="text" id="membersSearch" placeholder="🔍 Поиск по названию или коду..." style="width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--ink);font-size:14px;margin-bottom:12px" oninput="debouncedFilterMembers()">
               <div id="membersList" class="members-grid">Загрузка...</div>
               <div id="membersPagination" class="pagination hidden"><button onclick="changeMembersPage(-1)" id="membersPrev">←</button><span class="page-info" id="membersPageInfo">1 / 1</span><button onclick="changeMembersPage(1)" id="membersNext">→</button></div>
             </div>
@@ -1226,10 +1226,11 @@ function avatarImgHtml(url, attrs = '') {
   const pub = cleanAvatarUrl(raw);
   const path = extractAvatarPath(raw);
   const candidates = [];
-  if (pub) candidates.push(pub);
-  if (raw && raw !== pub) candidates.push(raw);
+  candidates.push(raw);
+  if (pub && pub !== raw) candidates.push(pub);
   const first = candidates.shift() || raw;
-  return `<img ${attrs} loading="eager" decoding="async" referrerpolicy="no-referrer" src="${esc(first)}" data-path="${esc(path)}"${candidates.length ? ` data-fb="${esc(candidates.join('|'))}"` : ''} onerror="avatarErr(this)">`;
+  const fb = candidates.join('|');
+  return `<img ${attrs} loading="eager" decoding="async" referrerpolicy="no-referrer" src="${esc(first)}" data-path="${esc(path)}"${fb ? ` data-fb="${esc(fb)}"` : ''} onerror="avatarErr(this)">`;
 }
 /* ===== Баловск-дешевле: возраст, лимит цены, статус Б/У ===== */
 function resaleAgeDays(deliveredAt) {
@@ -1578,10 +1579,10 @@ async function loadMembers(force = false) {
   }
   const listEl = $('membersList');
   if (listEl) listEl.innerHTML = '<div class="muted" style="padding:20px;text-align:center">⏳ Загрузка участников...</div>';
-  let { data: profiles, error: profilesError } = await db.from('profiles').select('id,company_name,company_code,rank,joined_at,balance,avatar_url,registry_status,callsign').limit(300);
+  let { data: profiles, error: profilesError } = await db.from('profiles').select('*').limit(300);
   if (!profiles) {
     await new Promise(r => setTimeout(r, 800));
-    const retry = await db.from('profiles').select('id,company_name,joined_at').limit(300);
+    const retry = await db.from('profiles').select('*').limit(300);
     profiles = retry.data;
     profilesError = profilesError || retry.error;
   }
@@ -1621,6 +1622,12 @@ function changeMembersPage(delta) {
   membersCurrentPage = Math.min(maxPage, Math.max(0, membersCurrentPage + delta));
   renderMembersPage();
 }
+let _membersFilterTimer = null;
+function debouncedFilterMembers() {
+  clearTimeout(_membersFilterTimer);
+  _membersFilterTimer = setTimeout(filterMembers, 200);
+}
+window.debouncedFilterMembers = debouncedFilterMembers;
 window.filterMembers = filterMembers;
 window.changeMembersPage = changeMembersPage;
 function renderMembersPage() {
@@ -2718,7 +2725,10 @@ async function confirmBuyAircraft() {
 }
 window.confirmBuyAircraft = confirmBuyAircraft;
 
+let _dashboardInflight = null;
 async function loadDashboard(silent = false) {
+  if (_dashboardInflight) return _dashboardInflight;
+  _dashboardInflight = (async () => {
   try {
     const { data: { user }, error: authErr } = await db.auth.getUser();
     if (authErr || !user) { if (!silent) showPage('authPage'); return; }
@@ -2868,7 +2878,11 @@ async function loadDashboard(silent = false) {
   } catch (err) {
     console.error('LOAD DASHBOARD ERROR:', err);
     if (!silent) message('Ошибка: ' + (err.message || err), true);
+  } finally {
+    _dashboardInflight = null;
   }
+  })();
+  return _dashboardInflight;
 }
 window.loadDashboard = loadDashboard;
 
@@ -3218,8 +3232,11 @@ async function deleteResale(id) {
 window.deleteResale = deleteResale;
 
 /* ===== АДМИНКА: защита от "бесконечной загрузки" — всё в try/catch, селекты заполняются сразу ===== */
+let _adminInflight = null;
 async function loadAdminData() {
   if (!isAdmin) return;
+  if (_adminInflight) return _adminInflight;
+  _adminInflight = (async () => {
   try {
     const { data: profiles } = await db.from('profiles').select('*');
     const profList = profiles || [];
@@ -3307,7 +3324,11 @@ async function loadAdminData() {
   } catch (err) {
     console.error('LOAD ADMIN ERROR:', err);
     message('Ошибка загрузки админки: ' + (err.message || err), true);
+  } finally {
+    _adminInflight = null;
   }
+  })();
+  return _adminInflight;
 }
 window.loadAdminData = loadAdminData;
 
